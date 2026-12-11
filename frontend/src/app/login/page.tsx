@@ -180,7 +180,7 @@ export default function LoginPage() {
               htmlFor="auth-email"
               className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
             >
-              Email
+              Enter your Email
             </label>
             <div className="relative">
               <Mail
@@ -205,7 +205,7 @@ export default function LoginPage() {
               htmlFor="auth-password"
               className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
             >
-              Password
+              Create your Password
             </label>
             <div className="relative">
               <Lock
