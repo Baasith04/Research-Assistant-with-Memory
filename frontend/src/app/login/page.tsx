@@ -205,7 +205,7 @@ export default function LoginPage() {
               htmlFor="auth-password"
               className="mb-1 block text-xs font-medium text-[var(--text-primary)]"
             >
-              Create your Password
+              {mode === "signin" ? "Enter your Password" : "Create your Password"}
             </label>
             <div className="relative">
               <Lock
