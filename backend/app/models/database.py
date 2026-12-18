@@ -29,6 +29,7 @@ class SourceRecord(BaseModel):
     content_hash: Optional[str] = None
     status: SourceStatus = "pending"
     error_message: Optional[str] = None
+    active_job_id: Optional[UUID] = None
     created_at: datetime
     updated_at: datetime
 

@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.api.internal.make import router as make_internal_router
 from app.api.v1.health import build_health_response
 from app.api.v1.router import api_v1_router
 from app.core.config import Settings, get_settings
@@ -139,7 +140,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         response.headers.setdefault(
             "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
         )
-        if request.url.path.startswith(settings.api_v1_prefix):
+        if request.url.path.startswith(settings.api_v1_prefix) or request.url.path.startswith("/api/internal"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response
 
@@ -166,6 +167,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         return build_health_response(app_settings)
 
     app.include_router(api_v1_router, prefix=settings.api_v1_prefix)
+    app.include_router(make_internal_router, prefix="/api/internal")
 
     return app
 

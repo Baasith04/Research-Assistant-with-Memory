@@ -1,0 +1,757 @@
+{
+  "name": "Research Assistant With Memory — URL Ingestion Pipeline",
+  "flow": [
+    {
+      "id": 1,
+      "module": "gateway:CustomWebHook",
+      "version": 1,
+      "parameters": {
+        "hook": "<MAKE_CUSTOM_WEBHOOK_ID>",
+        "maxResults": 1
+      },
+      "mapper": {},
+      "metadata": {
+        "designer": { "x": 0, "y": 0 },
+        "notes": "Receives {job_id, source_id, user_id, url, mode, fetch_url_endpoint, callback_endpoint} from FastAPI MakeWebhookClient."
+      }
+    },
+    {
+      "id": 2,
+      "module": "http:ActionSendData",
+      "version": 3,
+      "parameters": {
+        "handleErrors": true
+      },
+      "mapper": {
+        "url": "{{1.fetch_url_endpoint}}",
+        "method": "post",
+        "headers": [
+          { "name": "Content-Type", "value": "application/json" },
+          { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+        ],
+        "bodyType": "raw",
+        "contentType": "application/json",
+        "data": "{\"job_id\":\"{{1.job_id}}\",\"source_id\":\"{{1.source_id}}\",\"user_id\":\"{{1.user_id}}\"}",
+        "parseResponse": true
+      },
+      "metadata": {
+        "designer": { "x": 300, "y": 0 },
+        "notes": "Fetches SSRF-validated HTML via FastAPI /api/internal/make/fetch-url."
+      },
+      "onerror": [
+        {
+          "id": 200,
+          "module": "json:TransformToJSON",
+          "version": 1,
+          "parameters": {},
+          "mapper": {
+            "object": {
+              "job_id": "{{1.job_id}}",
+              "source_id": "{{1.source_id}}",
+              "user_id": "{{1.user_id}}",
+              "status": "failed",
+              "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+              "error_message": "Fetch URL failed: {{ifempty(error.message; \"Unknown error\")}}"
+            }
+          }
+        },
+        {
+          "id": 90,
+          "module": "http:ActionSendData",
+          "version": 3,
+          "parameters": { "handleErrors": false },
+          "mapper": {
+            "url": "{{1.callback_endpoint}}",
+            "method": "post",
+            "headers": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+            ],
+            "bodyType": "raw",
+            "contentType": "application/json",
+            "data": "{{200.json}}",
+            "parseResponse": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "module": "util:TextParser",
+      "version": 1,
+      "parameters": {
+        "pattern": "<title[^>]*>([\\s\\S]*?)</title>",
+        "global": false,
+        "sensitive": false,
+        "multiline": true
+      },
+      "mapper": {
+        "text": "{{2.data.html}}"
+      },
+      "metadata": {
+        "designer": { "x": 600, "y": 0 },
+        "notes": "Extracts HTML <title> for source metadata."
+      },
+      "onerror": [
+        {
+          "id": 201,
+          "module": "json:TransformToJSON",
+          "version": 1,
+          "parameters": {},
+          "mapper": {
+            "object": {
+              "job_id": "{{1.job_id}}",
+              "source_id": "{{1.source_id}}",
+              "user_id": "{{1.user_id}}",
+              "status": "failed",
+              "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+              "error_message": "HTML title extraction failed: {{ifempty(error.message; \"Unknown error\")}}"
+            }
+          }
+        },
+        {
+          "id": 91,
+          "module": "http:ActionSendData",
+          "version": 3,
+          "parameters": { "handleErrors": false },
+          "mapper": {
+            "url": "{{1.callback_endpoint}}",
+            "method": "post",
+            "headers": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+            ],
+            "bodyType": "raw",
+            "contentType": "application/json",
+            "data": "{{201.json}}",
+            "parseResponse": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "module": "util:SetVariable2",
+      "version": 1,
+      "parameters": {},
+      "mapper": {
+        "name": "source_title",
+        "scope": "roundtrip",
+        "value": "{{trim(replace(ifempty(3.$1; 2.data.domain); \"/\\s+/g\"; \" \"))}}"
+      },
+      "metadata": {
+        "designer": { "x": 900, "y": 0 },
+        "notes": "Normalizes extracted title, falling back to domain."
+      },
+      "onerror": [
+        {
+          "id": 202,
+          "module": "json:TransformToJSON",
+          "version": 1,
+          "parameters": {},
+          "mapper": {
+            "object": {
+              "job_id": "{{1.job_id}}",
+              "source_id": "{{1.source_id}}",
+              "user_id": "{{1.user_id}}",
+              "status": "failed",
+              "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+              "error_message": "Title normalization failed: {{ifempty(error.message; \"Unknown error\")}}"
+            }
+          }
+        },
+        {
+          "id": 92,
+          "module": "http:ActionSendData",
+          "version": 3,
+          "parameters": { "handleErrors": false },
+          "mapper": {
+            "url": "{{1.callback_endpoint}}",
+            "method": "post",
+            "headers": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+            ],
+            "bodyType": "raw",
+            "contentType": "application/json",
+            "data": "{{202.json}}",
+            "parseResponse": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "module": "util:SetVariable2",
+      "version": 1,
+      "parameters": {},
+      "mapper": {
+        "name": "cleaned_text",
+        "scope": "roundtrip",
+        "value": "{{trim(replace(replace(replace(2.data.html; \"/<(script|style|noscript|svg)[\\s\\S]*?<\\/\\1>/gi\"; \" \"); \"/<[^>]+>/g\"; \" \"); \"/[ \\t]+/g\"; \" \"))}}"
+      },
+      "metadata": {
+        "designer": { "x": 1200, "y": 0 },
+        "notes": "Strips script/style/noscript/svg blocks and HTML tags, normalizing horizontal whitespace while preserving text."
+      },
+      "onerror": [
+        {
+          "id": 203,
+          "module": "json:TransformToJSON",
+          "version": 1,
+          "parameters": {},
+          "mapper": {
+            "object": {
+              "job_id": "{{1.job_id}}",
+              "source_id": "{{1.source_id}}",
+              "user_id": "{{1.user_id}}",
+              "status": "failed",
+              "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+              "error_message": "HTML text cleaning failed: {{ifempty(error.message; \"Unknown error\")}}"
+            }
+          }
+        },
+        {
+          "id": 93,
+          "module": "http:ActionSendData",
+          "version": 3,
+          "parameters": { "handleErrors": false },
+          "mapper": {
+            "url": "{{1.callback_endpoint}}",
+            "method": "post",
+            "headers": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+            ],
+            "bodyType": "raw",
+            "contentType": "application/json",
+            "data": "{{203.json}}",
+            "parseResponse": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "module": "util:SetVariable2",
+      "version": 1,
+      "parameters": {},
+      "mapper": {
+        "name": "chunk_count",
+        "scope": "roundtrip",
+        "value": "{{if(length(5.cleaned_text) <= 0; 0; if(length(5.cleaned_text) <= 1800; 1; ceil((length(5.cleaned_text) - 200) / 1600)))}}"
+      },
+      "metadata": {
+        "designer": { "x": 1500, "y": 0 },
+        "notes": "Computes exact chunk count (1800-char chunks, 200-char overlap, 1600-char stride) without silent truncation."
+      },
+      "onerror": [
+        {
+          "id": 204,
+          "module": "json:TransformToJSON",
+          "version": 1,
+          "parameters": {},
+          "mapper": {
+            "object": {
+              "job_id": "{{1.job_id}}",
+              "source_id": "{{1.source_id}}",
+              "user_id": "{{1.user_id}}",
+              "status": "failed",
+              "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+              "error_message": "Chunk count calculation failed: {{ifempty(error.message; \"Unknown error\")}}"
+            }
+          }
+        },
+        {
+          "id": 94,
+          "module": "http:ActionSendData",
+          "version": 3,
+          "parameters": { "handleErrors": false },
+          "mapper": {
+            "url": "{{1.callback_endpoint}}",
+            "method": "post",
+            "headers": [
+              { "name": "Content-Type", "value": "application/json" },
+              { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+            ],
+            "bodyType": "raw",
+            "contentType": "application/json",
+            "data": "{{204.json}}",
+            "parseResponse": true
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "module": "builtin:BasicRouter",
+      "version": 1,
+      "parameters": {},
+      "mapper": null,
+      "metadata": {
+        "designer": { "x": 1800, "y": 0 },
+        "notes": "Routes valid (1..200 chunks), empty (0 chunks), and oversized (>200 chunks) documents."
+      },
+      "routes": [
+        {
+          "flow": [
+            {
+              "id": 8,
+              "module": "builtin:BasicRepeater",
+              "version": 1,
+              "parameters": {},
+              "mapper": {
+                "start": "0",
+                "repeats": "{{6.chunk_count}}",
+                "step": "1"
+              },
+              "filter": {
+                "name": "Valid chunk count (1..200)",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{6.chunk_count}}",
+                      "o": "numeric:greaterOrEqual",
+                      "b": "1"
+                    },
+                    {
+                      "a": "{{6.chunk_count}}",
+                      "o": "numeric:lessOrEqual",
+                      "b": "200"
+                    }
+                  ]
+                ]
+              },
+              "metadata": {
+                "designer": { "x": 2100, "y": -180 },
+                "notes": "Iterates chunk indices 0..N-1 with 1800-char window and 200-char overlap (1600-char stride)."
+              },
+              "onerror": [
+                {
+                  "id": 205,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "Chunk repeater failed: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 95,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{205.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            },
+            {
+              "id": 9,
+              "module": "util:SetVariable2",
+              "version": 1,
+              "parameters": {},
+              "mapper": {
+                "name": "chunk_text",
+                "scope": "roundtrip",
+                "value": "{{trim(substring(5.cleaned_text; 8.i * 1600; min(8.i * 1600 + 1800; length(5.cleaned_text))))}}"
+              },
+              "metadata": {
+                "designer": { "x": 2400, "y": -180 },
+                "notes": "Slices 1800-char chunk at offset i*1600 (200-char overlap with previous chunk)."
+              },
+              "onerror": [
+                {
+                  "id": 206,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "Chunk slicing failed: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 96,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{206.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            },
+            {
+              "id": 10,
+              "module": "http:ActionSendData",
+              "version": 3,
+              "parameters": {
+                "handleErrors": true
+              },
+              "mapper": {
+                "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
+                "method": "post",
+                "headers": [
+                  { "name": "Content-Type", "value": "application/json" },
+                  { "name": "x-goog-api-key", "value": "<GEMINI_API_KEY>" }
+                ],
+                "bodyType": "raw",
+                "contentType": "application/json",
+                "data": "{\"model\":\"models/gemini-embedding-001\",\"content\":{\"parts\":[{\"text\":\"{{replace(replace(replace(replace(replace(9.chunk_text; \"\\\\\"; \"\\\\\\\\\"); \"\\\"\"; \"\\\\\\\"\"); \"/\\r/g\"; \"\\\\r\"); \"/\\n/g\"; \"\\\\n\"); \"/\\t/g\"; \"\\\\t\")}}\"}]},\"taskType\":\"RETRIEVAL_DOCUMENT\",\"outputDimensionality\":1536}",
+                "parseResponse": true
+              },
+              "filter": {
+                "name": "Skip empty chunks",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{length(9.chunk_text)}}",
+                      "o": "numeric:greater",
+                      "b": "0"
+                    }
+                  ]
+                ]
+              },
+              "metadata": {
+                "designer": { "x": 2700, "y": -180 },
+                "notes": "Calls Gemini gemini-embedding-001 with RETRIEVAL_DOCUMENT and outputDimensionality=1536."
+              },
+              "onerror": [
+                {
+                  "id": 207,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "Gemini embedding error: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 97,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{207.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            },
+            {
+              "id": 11,
+              "module": "builtin:BasicAggregator",
+              "version": 1,
+              "parameters": {
+                "feeder": 8
+              },
+              "mapper": {
+                "chunk_index": "{{8.i}}",
+                "content": "{{9.chunk_text}}",
+                "token_count": "{{ceil(length(9.chunk_text) / 4)}}",
+                "embedding": "{{10.data.embedding.values}}",
+                "metadata": {
+                  "url": "{{2.data.final_url}}",
+                  "domain": "{{2.data.domain}}",
+                  "title": "{{4.source_title}}"
+                }
+              },
+              "metadata": {
+                "designer": { "x": 3000, "y": -180 },
+                "notes": "Aggregates chunk objects with 1536-dim embeddings into 11.array."
+              },
+              "onerror": [
+                {
+                  "id": 208,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "Chunk aggregation failed: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 98,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{208.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            },
+            {
+              "id": 12,
+              "module": "json:TransformToJSON",
+              "version": 1,
+              "parameters": {},
+              "mapper": {
+                "object": "{{11.array}}"
+              },
+              "metadata": {
+                "designer": { "x": 3300, "y": -180 },
+                "notes": "Serializes the aggregated chunks array into valid JSON string 12.json."
+              },
+              "onerror": [
+                {
+                  "id": 209,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "JSON serialization failed: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 99,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{209.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            },
+            {
+              "id": 13,
+              "module": "http:ActionSendData",
+              "version": 3,
+              "parameters": {
+                "handleErrors": true
+              },
+              "mapper": {
+                "url": "{{1.callback_endpoint}}",
+                "method": "post",
+                "headers": [
+                  { "name": "Content-Type", "value": "application/json" },
+                  { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                ],
+                "bodyType": "raw",
+                "contentType": "application/json",
+                "data": "{\"job_id\":\"{{1.job_id}}\",\"source_id\":\"{{1.source_id}}\",\"user_id\":\"{{1.user_id}}\",\"status\":\"completed\",\"title\":\"{{replace(replace(replace(replace(replace(4.source_title; \"\\\\\"; \"\\\\\\\\\"); \"\\\"\"; \"\\\\\\\"\"); \"/\\r/g\"; \"\\\\r\"); \"/\\n/g\"; \"\\\\n\"); \"/\\t/g\"; \"\\\\t\")}}\",\"content_hash\":\"{{sha256(5.cleaned_text)}}\",\"is_reprocess\":{{if(1.mode = \"reprocess\"; true; false)}},\"chunks\":{{12.json}}}",
+                "parseResponse": true
+              },
+              "metadata": {
+                "designer": { "x": 3600, "y": -180 },
+                "notes": "Delivers completed chunks and embeddings to FastAPI /api/internal/make/callback for atomic Supabase storage."
+              },
+              "onerror": [
+                {
+                  "id": 210,
+                  "module": "json:TransformToJSON",
+                  "version": 1,
+                  "parameters": {},
+                  "mapper": {
+                    "object": {
+                      "job_id": "{{1.job_id}}",
+                      "source_id": "{{1.source_id}}",
+                      "user_id": "{{1.user_id}}",
+                      "status": "failed",
+                      "is_reprocess": "{{if(1.mode = \"reprocess\"; true; false)}}",
+                      "error_message": "Callback delivery failed: {{ifempty(error.message; \"Unknown error\")}}"
+                    }
+                  }
+                },
+                {
+                  "id": 100,
+                  "module": "http:ActionSendData",
+                  "version": 3,
+                  "parameters": { "handleErrors": false },
+                  "mapper": {
+                    "url": "{{1.callback_endpoint}}",
+                    "method": "post",
+                    "headers": [
+                      { "name": "Content-Type", "value": "application/json" },
+                      { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                    ],
+                    "bodyType": "raw",
+                    "contentType": "application/json",
+                    "data": "{{210.json}}",
+                    "parseResponse": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "flow": [
+            {
+              "id": 14,
+              "module": "http:ActionSendData",
+              "version": 3,
+              "parameters": {
+                "handleErrors": false
+              },
+              "mapper": {
+                "url": "{{1.callback_endpoint}}",
+                "method": "post",
+                "headers": [
+                  { "name": "Content-Type", "value": "application/json" },
+                  { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                ],
+                "bodyType": "raw",
+                "contentType": "application/json",
+                "data": "{\"job_id\":\"{{1.job_id}}\",\"source_id\":\"{{1.source_id}}\",\"user_id\":\"{{1.user_id}}\",\"status\":\"failed\",\"is_reprocess\":{{if(1.mode = \"reprocess\"; true; false)}},\"error_message\":\"Extracted webpage text is empty after cleaning.\"}",
+                "parseResponse": true
+              },
+              "filter": {
+                "name": "Empty cleaned text",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{6.chunk_count}}",
+                      "o": "numeric:lessOrEqual",
+                      "b": "0"
+                    }
+                  ]
+                ]
+              },
+              "metadata": {
+                "designer": { "x": 2100, "y": 80 },
+                "notes": "Sends failure callback when cleaned_text is empty."
+              }
+            }
+          ]
+        },
+        {
+          "flow": [
+            {
+              "id": 15,
+              "module": "http:ActionSendData",
+              "version": 3,
+              "parameters": {
+                "handleErrors": false
+              },
+              "mapper": {
+                "url": "{{1.callback_endpoint}}",
+                "method": "post",
+                "headers": [
+                  { "name": "Content-Type", "value": "application/json" },
+                  { "name": "X-Make-Secret", "value": "<MAKE_WEBHOOK_SECRET>" }
+                ],
+                "bodyType": "raw",
+                "contentType": "application/json",
+                "data": "{\"job_id\":\"{{1.job_id}}\",\"source_id\":\"{{1.source_id}}\",\"user_id\":\"{{1.user_id}}\",\"status\":\"failed\",\"is_reprocess\":{{if(1.mode = \"reprocess\"; true; false)}},\"error_message\":\"Document exceeds the maximum supported ingestion size.\"}",
+                "parseResponse": true
+              },
+              "filter": {
+                "name": "Oversized document (>200 chunks)",
+                "conditions": [
+                  [
+                    {
+                      "a": "{{6.chunk_count}}",
+                      "o": "numeric:greater",
+                      "b": "200"
+                    }
+                  ]
+                ]
+              },
+              "metadata": {
+                "designer": { "x": 2100, "y": 280 },
+                "notes": "Rejects oversized documents (>200 chunks) with a failure callback instead of truncating."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "metadata": {
+    "instant": true,
+    "version": 1,
+    "scenario": {
+      "roundtrips": 1,
+      "maxErrors": 3,
+      "autoCommit": true,
+      "sequential": false
+    },
+    "placeholders": {
+      "<MAKE_CUSTOM_WEBHOOK_ID>": "Replace with your Make.com Custom Webhook ID when importing",
+      "<MAKE_WEBHOOK_SECRET>": "Replace with the same MAKE_WEBHOOK_SECRET configured in backend/.env",
+      "<GEMINI_API_KEY>": "Replace with your Google Gemini API key"
+    }
+  }
+}

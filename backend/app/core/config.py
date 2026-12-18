@@ -57,9 +57,15 @@ class Settings(BaseSettings):
     memory_match_threshold: float = 0.55
     memory_match_count: int = 5
 
-    # Internal n8n Integration (configured in Phase 7)
+    # Internal n8n / Make.com Integration
     n8n_webhook_secret: str = ""
     n8n_ingest_webhook_url: str = ""
+    make_ingest_enabled: bool = False
+    make_ingest_webhook_url: str = ""
+    make_webhook_api_key: str = ""
+    make_webhook_secret: str = ""
+    make_callback_base_url: str = ""
+    make_webhook_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
 
     # URL Scraping & Content Chunking (Phase 3)
     scraper_user_agent: str = (

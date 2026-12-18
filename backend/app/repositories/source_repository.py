@@ -19,6 +19,7 @@ class SourceRepository(BaseRepository):
         domain: Optional[str] = None,
         title: Optional[str] = None,
         status: SourceStatus = "pending",
+        active_job_id: Optional[UUID] = None,
     ) -> SourceRecord:
         payload: dict[str, Any] = {
             "user_id": str(user_id),
@@ -27,6 +28,8 @@ class SourceRepository(BaseRepository):
             "title": title,
             "status": status,
         }
+        if active_job_id is not None:
+            payload["active_job_id"] = str(active_job_id)
         rows = self._execute(
             "create source",
             lambda: self._client.table(self._TABLE).insert(payload).execute(),
@@ -92,6 +95,7 @@ class SourceRepository(BaseRepository):
         title: Optional[str] = None,
         content_hash: Optional[str] = None,
         error_message: Optional[str] = None,
+        active_job_id: Optional[UUID] = None,
     ) -> Optional[SourceRecord]:
         updates: dict[str, Any] = {
             "status": status,
@@ -101,6 +105,8 @@ class SourceRepository(BaseRepository):
             updates["title"] = title
         if content_hash is not None:
             updates["content_hash"] = content_hash
+        if active_job_id is not None:
+            updates["active_job_id"] = str(active_job_id)
 
         rows = self._execute(
             "update source status",

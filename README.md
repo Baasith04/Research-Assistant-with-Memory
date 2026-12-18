@@ -49,6 +49,8 @@ A production-oriented Generative AI backend application that allows users to sub
 | `GET /api/v1/reports/{report_id}` | Get saved report and references |
 | `PATCH /api/v1/reports/{report_id}` | Update report title only (content & references immutable) |
 | `DELETE /api/v1/reports/{report_id}` | Delete saved report without deleting sources or chunks |
+| `POST /api/internal/make/fetch-url` | Internal Make.com SSRF-safe URL fetch proxy (`X-Make-Secret`) |
+| `POST /api/internal/make/callback` | Internal Make.com completion/failure callback & atomic chunk storage (`X-Make-Secret`) |
 
 ## Database Migrations
 

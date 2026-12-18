@@ -1,8 +1,9 @@
 """API v1 endpoints for URL source ingestion and management."""
 
+from typing import Union
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_supabase_user_client
@@ -10,6 +11,7 @@ from app.core.security import AuthenticatedUser, get_current_user
 from app.repositories.chunk_repository import ChunkRepository
 from app.repositories.source_repository import SourceRepository
 from app.schemas.sources import (
+    SourceAcceptedResponse,
     SourceCreateRequest,
     SourceDeleteResponse,
     SourceDetailResponse,
@@ -17,7 +19,7 @@ from app.schemas.sources import (
     SourceListResponse,
     SourceResponse,
 )
-from app.services.ingestion_service import IngestionService
+from app.services.ingestion_service import IngestionResult, IngestionService
 
 router = APIRouter(prefix="/sources", tags=["Sources"])
 
@@ -35,24 +37,42 @@ def get_ingestion_service(
     )
 
 
-@router.post(
-    "",
-    response_model=SourceIngestResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Ingest a URL",
-    description="Validate, scrape, extract, clean, chunk, and store a webpage for the authenticated user.",
-)
-async def create_source(
-    payload: SourceCreateRequest,
-    current_user: AuthenticatedUser = Depends(get_current_user),
-    service: IngestionService = Depends(get_ingestion_service),
-) -> SourceIngestResponse:
-    result = await service.ingest_url(user_id=current_user.user_id, url=payload.url)
+def _format_ingestion_response(
+    result: IngestionResult,
+    response: Response,
+) -> Union[SourceIngestResponse, SourceAcceptedResponse]:
+    source_payload = SourceResponse.model_validate(result.source.model_dump())
+    if result.queued:
+        if result.job_id is None:
+            raise ValueError("Queued ingestion result must include job_id.")
+        response.status_code = status.HTTP_202_ACCEPTED
+        return SourceAcceptedResponse(
+            job_id=result.job_id,
+            status=result.source.status,
+            source=source_payload,
+        )
     return SourceIngestResponse(
-        source=SourceResponse.model_validate(result.source.model_dump()),
+        source=source_payload,
         chunks_created=result.chunks_created,
         unchanged=result.unchanged,
     )
+
+
+@router.post(
+    "",
+    response_model=Union[SourceIngestResponse, SourceAcceptedResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Ingest a URL",
+    description="Validate, scrape, extract, clean, chunk, and store a webpage for the authenticated user (or queue asynchronously via Make.com).",
+)
+async def create_source(
+    payload: SourceCreateRequest,
+    response: Response,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+    service: IngestionService = Depends(get_ingestion_service),
+) -> Union[SourceIngestResponse, SourceAcceptedResponse]:
+    result = await service.ingest_url(user_id=current_user.user_id, url=payload.url)
+    return _format_ingestion_response(result, response)
 
 
 @router.get(
@@ -110,18 +130,15 @@ def delete_source(
 
 @router.post(
     "/{source_id}/reprocess",
-    response_model=SourceIngestResponse,
+    response_model=Union[SourceIngestResponse, SourceAcceptedResponse],
     summary="Reprocess an existing source",
-    description="Re-fetch and re-chunk an existing source if its content hash has changed.",
+    description="Re-fetch and re-chunk an existing source if its content hash has changed (or queue asynchronously via Make.com).",
 )
 async def reprocess_source(
     source_id: UUID,
+    response: Response,
     current_user: AuthenticatedUser = Depends(get_current_user),
     service: IngestionService = Depends(get_ingestion_service),
-) -> SourceIngestResponse:
+) -> Union[SourceIngestResponse, SourceAcceptedResponse]:
     result = await service.reprocess_source(user_id=current_user.user_id, source_id=source_id)
-    return SourceIngestResponse(
-        source=SourceResponse.model_validate(result.source.model_dump()),
-        chunks_created=result.chunks_created,
-        unchanged=result.unchanged,
-    )
+    return _format_ingestion_response(result, response)

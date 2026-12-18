@@ -43,6 +43,14 @@ class SourceIngestResponse(BaseModel):
     unchanged: bool = False
 
 
+class SourceAcceptedResponse(BaseModel):
+    """Response returned when asynchronous URL ingestion is queued via Make.com."""
+
+    job_id: UUID
+    status: SourceStatus
+    source: SourceResponse
+
+
 class SourceListResponse(BaseModel):
     """Paginated list of user sources."""
 

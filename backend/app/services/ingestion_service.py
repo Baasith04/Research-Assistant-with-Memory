@@ -2,17 +2,18 @@
 
 import logging
 from dataclasses import dataclass
-from typing import Optional
-from uuid import UUID
+from typing import Literal, Optional
+from uuid import UUID, uuid4
 
 from app.core.config import Settings
-from app.core.exceptions import AppException, ConflictError, NotFoundError
+from app.core.exceptions import AppException, ConfigurationError, ConflictError, NotFoundError
 from app.models.database import SourceRecord
 from app.repositories.chunk_repository import ChunkRepository
 from app.repositories.source_repository import SourceRepository
 from app.services.chunker import TextChunkerService
 from app.services.content_extractor import ContentExtractorService
 from app.services.embedding_service import EmbeddingService
+from app.services.make_client import MakeWebhookClient
 from app.services.scraper import WebScraperService
 from app.services.text_cleaner import TextCleanerService
 from app.services.url_validator import validate_and_resolve_url
@@ -27,6 +28,8 @@ class IngestionResult:
     source: SourceRecord
     chunks_created: int
     unchanged: bool = False
+    job_id: Optional[UUID] = None
+    queued: bool = False
 
 
 class IngestionService:
@@ -42,6 +45,8 @@ class IngestionService:
         cleaner: Optional[TextCleanerService] = None,
         chunker: Optional[TextChunkerService] = None,
         embedder: Optional[EmbeddingService] = None,
+        make_client: Optional[MakeWebhookClient] = None,
+        make_enabled: bool = False,
         max_url_length: int = 2048,
     ) -> None:
         self._source_repo = source_repo
@@ -51,6 +56,8 @@ class IngestionService:
         self._cleaner = cleaner or TextCleanerService()
         self._chunker = chunker or TextChunkerService()
         self._embedder = embedder or EmbeddingService()
+        self._make_client = make_client
+        self._make_enabled = make_enabled
         self._max_url_length = max_url_length
 
     @classmethod
@@ -83,12 +90,19 @@ class IngestionService:
             timeout_seconds=settings.gemini_embedding_timeout_seconds,
             max_retries=settings.gemini_embedding_max_retries,
         )
+        make_client = (
+            MakeWebhookClient.from_settings(settings)
+            if settings.make_ingest_enabled
+            else None
+        )
         return cls(
             source_repo=source_repo,
             chunk_repo=chunk_repo,
             scraper=scraper,
             chunker=chunker,
             embedder=embedder,
+            make_client=make_client,
+            make_enabled=settings.make_ingest_enabled,
             max_url_length=settings.scraper_max_url_length,
         )
 
@@ -103,12 +117,30 @@ class IngestionService:
                 details={"source_id": str(existing.id), "status": existing.status},
             )
 
+        job_id = uuid4()
         source = self._source_repo.create(
             user_id=user_id,
             url=validated.normalized_url,
             domain=validated.domain,
             status="pending",
+            active_job_id=job_id,
         )
+        if self._make_enabled:
+            await self._dispatch_make_ingest(
+                source=source,
+                user_id=user_id,
+                url=validated.normalized_url,
+                job_id=job_id,
+                mode="ingest",
+                preserve_existing_chunks=False,
+            )
+            return IngestionResult(
+                source=source,
+                chunks_created=0,
+                unchanged=False,
+                job_id=job_id,
+                queued=True,
+            )
         return await self._process_source(source=source, user_id=user_id, validated_url=validated)
 
     async def reprocess_source(self, *, user_id: UUID, source_id: UUID) -> IngestionResult:
@@ -118,12 +150,85 @@ class IngestionService:
             raise NotFoundError("Source not found.")
 
         validated = validate_and_resolve_url(existing.url, max_length=self._max_url_length)
+        job_id = uuid4()
+        if self._make_enabled:
+            updated = self._source_repo.update_status(
+                source_id=existing.id,
+                user_id=user_id,
+                status="pending",
+                active_job_id=job_id,
+                error_message=None,
+            )
+            target_source = updated or existing
+            await self._dispatch_make_ingest(
+                source=target_source,
+                user_id=user_id,
+                url=validated.normalized_url,
+                job_id=job_id,
+                mode="reprocess",
+                preserve_existing_chunks=(existing.content_hash is not None),
+            )
+            return IngestionResult(
+                source=target_source,
+                chunks_created=0,
+                unchanged=False,
+                job_id=job_id,
+                queued=True,
+            )
         return await self._process_source(
             source=existing,
             user_id=user_id,
             validated_url=validated,
             previous_hash=existing.content_hash,
+            active_job_id=job_id,
         )
+
+    async def _dispatch_make_ingest(
+        self,
+        *,
+        source: SourceRecord,
+        user_id: UUID,
+        url: str,
+        job_id: UUID,
+        mode: Literal["ingest", "reprocess"],
+        preserve_existing_chunks: bool,
+    ) -> None:
+        if self._make_client is None:
+            exc = ConfigurationError(
+                "Make integration is enabled, but MakeWebhookClient is not configured."
+            )
+            self._cleanup_and_mark_failed(
+                source.id,
+                user_id,
+                exc.message,
+                preserve_existing_chunks=preserve_existing_chunks,
+            )
+            raise exc
+        try:
+            await self._make_client.dispatch_ingest(
+                job_id=job_id,
+                source_id=source.id,
+                user_id=user_id,
+                url=url,
+                mode=mode,
+            )
+        except AppException as exc:
+            self._cleanup_and_mark_failed(
+                source.id,
+                user_id,
+                exc.message,
+                preserve_existing_chunks=preserve_existing_chunks,
+            )
+            raise
+        except Exception as exc:
+            logger.exception("Unexpected Make dispatch failure for source %s: %s", source.id, exc)
+            self._cleanup_and_mark_failed(
+                source.id,
+                user_id,
+                "Unexpected error while dispatching URL to Make.com.",
+                preserve_existing_chunks=preserve_existing_chunks,
+            )
+            raise
 
     async def _process_source(
         self,
@@ -132,12 +237,16 @@ class IngestionService:
         user_id: UUID,
         validated_url,
         previous_hash: Optional[str] = None,
+        active_job_id: Optional[UUID] = None,
     ) -> IngestionResult:
+        update_kwargs: dict[str, object] = {"error_message": None}
+        if active_job_id is not None:
+            update_kwargs["active_job_id"] = active_job_id
         self._source_repo.update_status(
             source_id=source.id,
             user_id=user_id,
             status="processing",
-            error_message=None,
+            **update_kwargs,  # type: ignore[arg-type]
         )
 
         try:
