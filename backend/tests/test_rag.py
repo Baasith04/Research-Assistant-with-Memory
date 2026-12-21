@@ -336,6 +336,107 @@ def test_citation_deduplication_and_fabricated_index_filtering() -> None:
     assert citations[0].chunk_id == c0.chunk_id
     assert citations[0].excerpt == "First supporting chunk."
 
+    # Empty or all-invalid indices must return [] (no fallback to all chunks)
+    assert (
+        CitationService.build_citations(
+            chunks=[c0, c1],
+            cited_indices=[],
+            insufficient_context=False,
+        )
+        == []
+    )
+    assert (
+        CitationService.build_citations(
+            chunks=[c0, c1],
+            cited_indices=[99, -1, True],  # type: ignore[list-item]
+            insufficient_context=False,
+        )
+        == []
+    )
+
+
+def test_citation_excerpt_prefers_relevant_passage_after_280_chars() -> None:
+    user_id = uuid4()
+    source_id = uuid4()
+    filler_prefix = " ".join(["controlflow"] * 45)  # > 300 chars before relevant section
+    relevant_section = (
+        "The keyword def introduces a function definition followed by the function name and parameters."
+    )
+    long_content = f"{filler_prefix} {relevant_section} trailing notes here."
+    chunk = _make_chunk(user_id, source_id, content=long_content)
+
+    citations = CitationService.build_citations(
+        chunks=[chunk],
+        cited_indices=[0],
+        insufficient_context=False,
+        answer="In Python, the def keyword introduces a function definition.",
+    )
+    assert len(citations) == 1
+    excerpt = citations[0].excerpt
+    assert len(excerpt) <= 280
+    assert "def introduces a function definition" in excerpt
+    assert excerpt.startswith("...")
+
+    # Fallback when no matching terms exist: clean leading prefix <= 280 chars
+    no_match_citations = CitationService.build_citations(
+        chunks=[chunk],
+        cited_indices=[0],
+        insufficient_context=False,
+        answer="Unrelated topic with zero overlapping vocabulary.",
+    )
+    assert len(no_match_citations) == 1
+    assert len(no_match_citations[0].excerpt) <= 280
+    assert no_match_citations[0].excerpt.startswith("controlflow")
+
+
+def test_citation_excerpt_beginning_multiple_passages_and_exact_max_chars() -> None:
+    from app.services.citation_service import _build_excerpt
+
+    user_id = uuid4()
+    source_id = uuid4()
+
+    # 1. Relevant passage near the beginning (no leading "...", exact word boundary, <= 280)
+    beg_chunk = _make_chunk(
+        user_id,
+        source_id,
+        content=(
+            "The def statement defines a Python function with parameters and a body. "
+            + " ".join(["background"] * 50)
+        ),
+    )
+    beg_citations = CitationService.build_citations(
+        chunks=[beg_chunk],
+        cited_indices=[0],
+        insufficient_context=False,
+        answer="The def statement defines a Python function.",
+    )
+    assert len(beg_citations) == 1
+    assert beg_citations[0].excerpt.startswith("The def statement")
+    assert not beg_citations[0].excerpt.startswith("...")
+    assert beg_citations[0].excerpt.endswith("...")
+    assert len(beg_citations[0].excerpt) <= 280
+
+    # 2. Multiple relevant passages -> deterministically selects passage with more distinct terms
+    multi_content = (
+        "First mention of function only. "
+        + " ".join(["spacer"] * 50)
+        + " Second passage covers def keyword, parameters, return value, and docstring together. "
+        + " ".join(["tail"] * 30)
+    )
+    answer = "A function uses the def keyword, parameters, return value, and docstring."
+    first_run = _build_excerpt(multi_content, max_chars=280, reference_text=answer)
+    second_run = _build_excerpt(multi_content, max_chars=280, reference_text=answer)
+    assert first_run == second_run
+    assert "def keyword, parameters, return value, and docstring" in first_run
+    assert len(first_run) <= 280
+
+    # 3. Exact max_chars enforcement including both leading and trailing ellipses
+    exact_content = " ".join(["alpha"] * 20) + " targetword " + " ".join(["omega"] * 40)
+    for limit in (40, 80, 120, 280):
+        out = _build_excerpt(exact_content, max_chars=limit, reference_text="targetword")
+        assert len(out) <= limit
+        assert "targetword" in out
+
 
 def test_prompt_injection_wrapped_as_untrusted_reference_data() -> None:
     user_id = uuid4()

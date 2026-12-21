@@ -336,6 +336,7 @@ class RAGService:
                 chunks=owned_chunks,
                 cited_indices=generated.cited_chunk_indices,
                 insufficient_context=generated.insufficient_context,
+                answer=generated.answer,
             )
             memory_references = [
                 MemoryReferenceResponse(
