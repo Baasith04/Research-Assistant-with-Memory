@@ -44,6 +44,38 @@ class MakeChunkPayload(BaseModel):
     embedding: list[float]
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_make_aggregator_payload(cls, value: Any) -> Any:
+        """Accept both standard callback fields and Make.com Array Aggregator items."""
+        if not isinstance(value, dict):
+            return value
+
+        normalized = dict(value)
+
+        if "chunk_index" not in normalized and "i" in normalized:
+            normalized["chunk_index"] = normalized["i"]
+
+        if "content" not in normalized and "current_chunk" in normalized:
+            normalized["content"] = normalized["current_chunk"]
+
+        if "embedding" not in normalized:
+            data_obj = normalized.get("Data")
+            if not isinstance(data_obj, dict):
+                data_obj = normalized.get("data")
+            if isinstance(data_obj, dict):
+                embedding_obj = data_obj.get("embedding")
+                if isinstance(embedding_obj, dict) and "values" in embedding_obj:
+                    normalized["embedding"] = embedding_obj["values"]
+
+        if normalized.get("token_count") is None:
+            normalized["token_count"] = 0
+
+        if normalized.get("metadata") is None:
+            normalized["metadata"] = {}
+
+        return normalized
+
     @field_validator("content")
     @classmethod
     def _strip_non_empty_content(cls, value: str) -> str:

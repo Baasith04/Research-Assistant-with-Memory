@@ -482,3 +482,160 @@ def test_make_callback_schema_limits_and_413_body_limit(monkeypatch) -> None:
         },
     )
     assert r_413.status_code == 413
+
+
+def test_make_callback_accepts_standard_and_make_aggregator_payloads() -> None:
+    owner_id = uuid4()
+    headers = {"X-Make-Secret": "test-make-secret"}
+
+    # 1. Standard callback payload
+    src_std = _source_record(user_id=owner_id, status="processing", active_job_id=uuid4())
+    source_repo_std = MagicMock()
+    source_repo_std.get_by_id.return_value = src_std
+    chunk_repo_std = MagicMock()
+    chunk_repo_std.replace_source_chunks.return_value = [MagicMock()]
+    client_std, _ = _build_test_client(
+        settings=_make_settings(), source_repo=source_repo_std, chunk_repo=chunk_repo_std
+    )
+    r_std = client_std.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src_std.active_job_id),
+            "source_id": str(src_std.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [
+                {
+                    "chunk_index": 0,
+                    "content": "Standard chunk text.",
+                    "token_count": 4,
+                    "embedding": [0.2] * 1536,
+                    "metadata": {"url": "https://example.com/article"},
+                }
+            ],
+        },
+    )
+    assert r_std.status_code == 200
+    assert r_std.json()["chunks_stored"] == 1
+
+    # 2. Make Array Aggregator payload with uppercase Data (19 items)
+    src_upper = _source_record(user_id=owner_id, status="processing", active_job_id=uuid4())
+    source_repo_upper = MagicMock()
+    source_repo_upper.get_by_id.return_value = src_upper
+    chunk_repo_upper = MagicMock()
+    chunk_repo_upper.replace_source_chunks.return_value = [MagicMock() for _ in range(19)]
+    client_upper, _ = _build_test_client(
+        settings=_make_settings(), source_repo=source_repo_upper, chunk_repo=chunk_repo_upper
+    )
+    r_upper = client_upper.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src_upper.active_job_id),
+            "source_id": str(src_upper.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [
+                {
+                    "i": idx,
+                    "current_chunk": f"Make chunk {idx}",
+                    "Data": {"embedding": {"values": [0.1] * 1536}},
+                }
+                for idx in range(19)
+            ],
+        },
+    )
+    assert r_upper.status_code == 200
+    assert r_upper.json()["chunks_stored"] == 19
+    stored_arg = chunk_repo_upper.replace_source_chunks.call_args.kwargs["chunks"]
+    assert len(stored_arg) == 19
+    assert stored_arg[0]["chunk_index"] == 0
+    assert stored_arg[0]["content"] == "Make chunk 0"
+    assert stored_arg[0]["token_count"] == 0
+    assert stored_arg[0]["metadata"] == {}
+    assert len(stored_arg[0]["embedding"]) == 1536
+
+    # 3. Make Array Aggregator payload with lowercase data
+    src_lower = _source_record(user_id=owner_id, status="processing", active_job_id=uuid4())
+    source_repo_lower = MagicMock()
+    source_repo_lower.get_by_id.return_value = src_lower
+    chunk_repo_lower = MagicMock()
+    chunk_repo_lower.replace_source_chunks.return_value = [MagicMock()]
+    client_lower, _ = _build_test_client(
+        settings=_make_settings(), source_repo=source_repo_lower, chunk_repo=chunk_repo_lower
+    )
+    r_lower = client_lower.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src_lower.active_job_id),
+            "source_id": str(src_lower.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [
+                {
+                    "i": 0,
+                    "current_chunk": "Lowercase data chunk",
+                    "data": {"embedding": {"values": [0.3] * 1536}},
+                }
+            ],
+        },
+    )
+    assert r_lower.status_code == 200
+    assert r_lower.json()["chunks_stored"] == 1
+
+
+def test_make_aggregator_payload_rejects_invalid_embedding_and_empty_content() -> None:
+    owner_id = uuid4()
+    src = _source_record(user_id=owner_id, status="processing", active_job_id=uuid4())
+    source_repo = MagicMock()
+    source_repo.get_by_id.return_value = src
+    client, _ = _build_test_client(settings=_make_settings(), source_repo=source_repo)
+    headers = {"X-Make-Secret": "test-make-secret"}
+
+    # Missing Data.embedding.values -> 422
+    r_missing = client.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src.active_job_id),
+            "source_id": str(src.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [{"i": 0, "current_chunk": "Valid text", "Data": {}}],
+        },
+    )
+    assert r_missing.status_code == 422
+
+    # Wrong embedding dimension -> 422
+    r_bad_dim = client.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src.active_job_id),
+            "source_id": str(src.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [
+                {"i": 0, "current_chunk": "Valid text", "Data": {"embedding": {"values": [0.1] * 10}}}
+            ],
+        },
+    )
+    assert r_bad_dim.status_code == 422
+
+    # Empty / whitespace current_chunk -> 422
+    r_empty = client.post(
+        "/api/internal/make/callback",
+        headers=headers,
+        json={
+            "job_id": str(src.active_job_id),
+            "source_id": str(src.id),
+            "user_id": str(owner_id),
+            "status": "completed",
+            "chunks": [
+                {"i": 0, "current_chunk": "   ", "Data": {"embedding": {"values": [0.1] * 1536}}}
+            ],
+        },
+    )
+    assert r_empty.status_code == 422
