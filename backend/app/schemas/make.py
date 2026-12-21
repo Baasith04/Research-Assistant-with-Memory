@@ -54,7 +54,19 @@ class MakeChunkPayload(BaseModel):
         normalized = dict(value)
 
         if "chunk_index" not in normalized and "i" in normalized:
-            normalized["chunk_index"] = normalized["i"]
+            raw_offset = normalized["i"]
+            parsed_offset: Optional[int] = None
+            if isinstance(raw_offset, int) and not isinstance(raw_offset, bool):
+                parsed_offset = raw_offset
+            elif isinstance(raw_offset, str):
+                stripped = raw_offset.strip()
+                if stripped.lstrip("+-").isdigit():
+                    parsed_offset = int(stripped)
+
+            if parsed_offset is not None and parsed_offset > 0:
+                normalized["chunk_index"] = ((parsed_offset - 1) // 1600) + 1
+            else:
+                normalized["chunk_index"] = raw_offset
 
         if "content" not in normalized and "current_chunk" in normalized:
             normalized["content"] = normalized["current_chunk"]

@@ -538,7 +538,7 @@ def test_make_callback_accepts_standard_and_make_aggregator_payloads() -> None:
             "status": "completed",
             "chunks": [
                 {
-                    "i": idx,
+                    "i": 1 + idx * 1600,
                     "current_chunk": f"Make chunk {idx}",
                     "Data": {"embedding": {"values": [0.1] * 1536}},
                 }
@@ -550,7 +550,9 @@ def test_make_callback_accepts_standard_and_make_aggregator_payloads() -> None:
     assert r_upper.json()["chunks_stored"] == 19
     stored_arg = chunk_repo_upper.replace_source_chunks.call_args.kwargs["chunks"]
     assert len(stored_arg) == 19
-    assert stored_arg[0]["chunk_index"] == 0
+    assert stored_arg[0]["chunk_index"] == 1
+    assert stored_arg[1]["chunk_index"] == 2
+    assert stored_arg[2]["chunk_index"] == 3
     assert stored_arg[0]["content"] == "Make chunk 0"
     assert stored_arg[0]["token_count"] == 0
     assert stored_arg[0]["metadata"] == {}
@@ -639,3 +641,20 @@ def test_make_aggregator_payload_rejects_invalid_embedding_and_empty_content() -
         },
     )
     assert r_empty.status_code == 422
+
+
+def test_make_aggregator_offset_to_chunk_index_normalization() -> None:
+    from app.schemas.make import MakeChunkPayload
+
+    vec = [0.1] * 1536
+    for offset, expected_index in [(1, 1), (1601, 2), (3201, 3)]:
+        chunk = MakeChunkPayload.model_validate(
+            {
+                "i": offset,
+                "current_chunk": f"Chunk at offset {offset}",
+                "Data": {"embedding": {"values": vec}},
+            }
+        )
+        assert chunk.chunk_index == expected_index
+        assert chunk.token_count == 0
+        assert chunk.metadata == {}
