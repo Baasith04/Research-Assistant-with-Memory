@@ -47,7 +47,7 @@ class Settings(BaseSettings):
 
     # RAG Retrieval (Phase 5 & Phase 6A)
     rag_match_threshold: float = 0.45
-    rag_match_count: int = 6
+    rag_match_count: int = 12
     rag_history_message_limit: int = 10
 
     # Personal Memory Extraction & Retrieval (Phase 6C & 6D)

@@ -402,3 +402,77 @@ def test_chat_ask_endpoint_validation_auth_and_success() -> None:
         assert body["citations"][0]["source_id"] == str(source.id)
     finally:
         app.dependency_overrides.clear()
+
+
+def test_rag_default_retrieval_config_env_override_and_debug_logging(
+    monkeypatch, caplog
+) -> None:
+    import logging
+    from app.core.config import Settings
+
+    # Default configuration values
+    default_settings = Settings(_env_file=None)
+    assert default_settings.rag_match_count == 12
+    assert default_settings.rag_match_threshold == 0.45
+
+    # Environment variable override continues working
+    monkeypatch.setenv("RAG_MATCH_COUNT", "18")
+    overridden_settings = Settings(_env_file=None)
+    assert overridden_settings.rag_match_count == 18
+    monkeypatch.delenv("RAG_MATCH_COUNT")
+
+    user_id = uuid4()
+    source = _make_source(user_id)
+    secret_chunk_text = "SENSITIVE_CHUNK_BODY_CONTENT_DO_NOT_LOG"
+    secret_question = "UNIQUE_USER_QUESTION_DO_NOT_LOG"
+    chunk = _make_chunk(
+        user_id,
+        source.id,
+        content=secret_chunk_text,
+        similarity=0.7321,
+    ).model_copy(update={"chunk_index": 13})
+
+    source_repo = MagicMock()
+    source_repo.get_by_ids.return_value = [source]
+    chunk_repo = MagicMock()
+    chunk_repo.search_similar.return_value = [chunk]
+
+    rag = RAGService.from_settings(
+        source_repo=source_repo,
+        chunk_repo=chunk_repo,
+        settings=Settings(_env_file=None, gemini_api_key="test-key"),
+    )
+    rag._embedder = MagicMock()
+    rag._embedder.embed_query.return_value = [0.1] * 1536
+    rag._answer_service = MagicMock()
+    rag._answer_service.generate_grounded_answer.return_value = SimpleNamespace(
+        answer="Grounded answer.",
+        insufficient_context=False,
+        cited_chunk_indices=[0],
+    )
+
+    with caplog.at_level(logging.DEBUG, logger="app.services.rag_service"):
+        resp = rag.ask(
+            user_id=user_id,
+            question=secret_question,
+            source_ids=[source.id],
+        )
+
+    assert resp.retrieved_chunks == 1
+    chunk_repo.search_similar.assert_called_once()
+    call_kwargs = chunk_repo.search_similar.call_args.kwargs
+    assert call_kwargs["match_count"] == 12
+    assert call_kwargs["match_threshold"] == 0.45
+    assert call_kwargs["source_ids"] == [source.id]
+
+    debug_messages = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+    assert any(
+        str(chunk.chunk_id) in msg
+        and str(chunk.source_id) in msg
+        and "chunk_index=13" in msg
+        and "similarity=0.7321" in msg
+        for msg in debug_messages
+    )
+    joined_logs = "\n".join(r.getMessage() for r in caplog.records)
+    assert secret_chunk_text not in joined_logs
+    assert secret_question not in joined_logs

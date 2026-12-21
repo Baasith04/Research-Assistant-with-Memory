@@ -80,7 +80,7 @@ class RAGService:
         memory_repo: Optional[MemoryRepository] = None,
         memory_extractor: Optional[MemoryExtractionService] = None,
         match_threshold: float = 0.45,
-        match_count: int = 6,
+        match_count: int = 12,
         history_limit: int = 10,
         memory_match_threshold: float = 0.55,
         memory_match_count: int = 5,
@@ -303,6 +303,15 @@ class RAGService:
                     source_ids=filter_ids,
                 )
                 owned_chunks = [c for c in chunks if c.user_id == user_id]
+                if logger.isEnabledFor(logging.DEBUG):
+                    for chunk in owned_chunks:
+                        logger.debug(
+                            "Retrieved chunk chunk_id=%s source_id=%s chunk_index=%s similarity=%.4f",
+                            chunk.chunk_id,
+                            chunk.source_id,
+                            chunk.chunk_index,
+                            float(chunk.similarity),
+                        )
 
             if need_memory:
                 owned_memories = self._retrieve_personal_memories(
