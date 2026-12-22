@@ -30,10 +30,11 @@ Researchers often collect information across many web pages and lose track of wh
 
 ## 3. Technology Stack
 
-- **Backend:** Python 3.11, FastAPI `0.115.6`, Uvicorn `0.34.0`, Pydantic `2.10.4`, Pydantic Settings `2.7.1`, `httpx 0.28.1`, `google-genai`, `supabase`, `beautifulsoup4`, `lxml`, `tiktoken`, `reportlab`, `pytest 8.3.4`.
-- **Database & Auth:** Supabase PostgreSQL + `pgvector` (HNSW cosine index) + Supabase Auth (JWKS `ES256`/`RS256` & `HS256`) + Row-Level Security.
-- **Frontend:** Next.js `16.5.1` (App Router), React `19.3.1`, TypeScript `^5`, Tailwind CSS `4.3.3`, `@supabase/supabase-js ^2.120.0`, `lucide-react`.
-- **Automation:** Make.com Custom Webhook + HTTP/JSON/Flow Control blueprint (`make/blueprints/url_ingestion_blueprint.json`).
+- **Backend:** Python, FastAPI, Uvicorn
+- **Database & Auth:** Supabase, PostgreSQL, pgvector + Row-Level Security.
+- **AI & Embeddings:** Google Gemini
+- **Frontend:** Next.js, React, TypeScript, Tailwind CSS
+- **Automation:** Make.com
 
 ## 4. System Architecture & RAG Workflow
 
@@ -213,11 +214,4 @@ Capstone/
 │   └── blueprints/
 │       └── url_ingestion_blueprint.json # Exportable Make.com URL ingestion blueprint
 └── README.md
-```
-
-## 14. Current Limitations & Future Improvements
-
-- **Q&A Session PDF Export:** Currently only saved research reports support PDF/Markdown export; exporting individual Q&A conversation threads to PDF is a planned improvement.
-- **Retrieval & Citations:** RAG Q&A uses single-query dense cosine search (`rag_match_count=12`, `rag_match_threshold=0.45`) without hybrid keyword search or per-claim citation binding (claim-level grounding verification is currently applied to multi-source comparisons and reports).
-- **Process-Local State:** `InMemoryRateLimiter` (`main.py`) and chat `_idempotency_cache` (`rag_service.py`) are process-local; multi-worker production deployments should back them with Redis or database storage. Report idempotency (`007_report_idempotency.sql`) is already database-backed.
-- **Make.com Blueprint Placeholders:** `make/blueprints/url_ingestion_blueprint.json` requires filling `<MAKE_CUSTOM_WEBHOOK_ID>`, `<MAKE_WEBHOOK_SECRET>`, and `<GEMINI_API_KEY>` upon import into a Make.com workspace.
+```git add README.md
