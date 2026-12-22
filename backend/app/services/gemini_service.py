@@ -2,13 +2,14 @@
 
 import json
 import logging
+import re
 import time
 from typing import Any, Optional
 
 from fastapi import status
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.core.exceptions import AppException, ConfigurationError
 from app.models.database import ChunkSearchResult, MemorySearchResult, MessageRecord
@@ -110,6 +111,107 @@ def build_grounded_prompt(
     return "\n\n".join(sections)
 
 
+_JSON_FENCE_RE = re.compile(
+    r"^```(?:json)?\s*\r?\n?(.*?)\r?\n?```$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+class _RetryableResponseError(Exception):
+    """Internal marker for empty/invalid model responses eligible for bounded retry."""
+
+    def __init__(self, *, category: str, message: str) -> None:
+        super().__init__(message)
+        self.category = category
+        self.message = message
+
+
+def _strip_markdown_json_fences(raw_text: str) -> str:
+    """Strip a wrapping ```json ... ``` fence without accepting surrounding prose."""
+    stripped = raw_text.strip()
+    match = _JSON_FENCE_RE.match(stripped)
+    if match:
+        return match.group(1).strip()
+    return stripped
+
+
+def _safe_response_text(response: Any) -> str:
+    """Safely read response.text as a stripped string without masking prior errors."""
+    try:
+        text = getattr(response, "text", None)
+    except Exception:
+        return ""
+    return text.strip() if isinstance(text, str) else ""
+
+
+def _extract_response_diagnostics(response: Any, raw_text: str) -> dict[str, Any]:
+    """Extract non-sensitive Gemini response diagnostics for safe logging."""
+    finish_reason: Optional[str] = None
+    candidates = getattr(response, "candidates", None)
+    if isinstance(candidates, (list, tuple)) and candidates:
+        fr = getattr(candidates[0], "finish_reason", None)
+        if fr is not None:
+            finish_reason = getattr(fr, "name", None) or str(fr)
+
+    usage = getattr(response, "usage_metadata", None)
+    return {
+        "finish_reason": finish_reason,
+        "prompt_tokens": getattr(usage, "prompt_token_count", None) if usage else None,
+        "candidate_tokens": getattr(usage, "candidates_token_count", None) if usage else None,
+        "thoughts_tokens": getattr(usage, "thoughts_token_count", None) if usage else None,
+        "total_tokens": getattr(usage, "total_token_count", None) if usage else None,
+        "raw_length": len(raw_text),
+    }
+
+
+def _summarize_validation_error(exc: ValidationError) -> list[dict[str, str]]:
+    """Return sanitized Pydantic error locations and types without echoing input text."""
+    return [
+        {
+            "loc": ".".join(str(part) for part in err.get("loc", ())),
+            "type": str(err.get("type", "unknown")),
+        }
+        for err in exc.errors()
+    ]
+
+
+def _parse_grounded_payload(response: Any) -> GroundedAnswerPayload:
+    """Parse and validate GroundedAnswerPayload from response.parsed or JSON text."""
+    parsed_attr = getattr(response, "parsed", None)
+    if isinstance(parsed_attr, GroundedAnswerPayload):
+        if not parsed_attr.answer.strip():
+            raise _RetryableResponseError(
+                category="empty_answer",
+                message="Model returned an empty answer.",
+            )
+        return parsed_attr
+    if isinstance(parsed_attr, dict):
+        payload = GroundedAnswerPayload.model_validate(parsed_attr)
+        if not payload.answer.strip():
+            raise _RetryableResponseError(
+                category="empty_answer",
+                message="Model returned an empty answer.",
+            )
+        return payload
+
+    raw_text = _safe_response_text(response)
+    if not raw_text:
+        raise _RetryableResponseError(
+            category="empty_response",
+            message="Model returned an empty response.",
+        )
+
+    cleaned = _strip_markdown_json_fences(raw_text)
+    parsed_json = json.loads(cleaned)
+    payload = GroundedAnswerPayload.model_validate(parsed_json)
+    if not payload.answer.strip():
+        raise _RetryableResponseError(
+            category="empty_answer",
+            message="Model returned an empty answer.",
+        )
+    return payload
+
+
 class GeminiAnswerService:
     """Generates context-grounded answers using the configured Gemini model."""
 
@@ -173,22 +275,46 @@ class GeminiAnswerService:
                     contents=prompt,
                     config=config,
                 )
-                raw_text = (getattr(response, "text", None) or "").strip()
-                if not raw_text:
-                    raise GenerationError("Model returned an empty response.")
+                return _parse_grounded_payload(response)
 
-                try:
-                    parsed = json.loads(raw_text)
-                    payload = GroundedAnswerPayload.model_validate(parsed)
-                except Exception as parse_exc:
-                    logger.warning("Malformed structured JSON from Gemini generation.")
-                    raise GenerationError(
-                        "Model returned a malformed response."
-                    ) from parse_exc
+            except (_RetryableResponseError, json.JSONDecodeError, ValidationError) as resp_exc:
+                last_exc = resp_exc
+                raw_text = _safe_response_text(response)
+                diag = _extract_response_diagnostics(response, raw_text)
+                if isinstance(resp_exc, _RetryableResponseError):
+                    category = resp_exc.category
+                    err_message = resp_exc.message
+                    validation_errors = None
+                elif isinstance(resp_exc, json.JSONDecodeError):
+                    category = "JSONDecodeError"
+                    err_message = "Model returned a malformed response."
+                    validation_errors = None
+                else:
+                    category = "ValidationError"
+                    err_message = "Model returned a malformed response."
+                    validation_errors = _summarize_validation_error(resp_exc)
 
-                if not payload.answer.strip():
-                    raise GenerationError("Model returned an empty answer.")
-                return payload
+                logger.warning(
+                    "Invalid Gemini structured response category=%s finish_reason=%s "
+                    "prompt_tokens=%s candidate_tokens=%s thoughts_tokens=%s total_tokens=%s "
+                    "raw_length=%s validation_errors=%s attempt=%d/%d",
+                    category,
+                    diag["finish_reason"],
+                    diag["prompt_tokens"],
+                    diag["candidate_tokens"],
+                    diag["thoughts_tokens"],
+                    diag["total_tokens"],
+                    diag["raw_length"],
+                    validation_errors,
+                    attempt + 1,
+                    self._max_retries + 1,
+                )
+                if attempt < self._max_retries:
+                    delay = self._retry_base_delay * (2**attempt)
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise GenerationError(err_message) from resp_exc
 
             except GenerationError:
                 raise

@@ -433,3 +433,170 @@ def test_post_reports_api_failure_leaves_no_report_and_recovers_if_mark_failed_e
     assert r_ok.json()["saved"] is True
     assert len(report_repo.rows) == 1
     assert idem_repo.rows[(user_id, "idem-mark-fail-1")]["status"] == "completed"
+
+
+# ---------------------------------------------------------------------------
+# 6. Structured JSON parsing, Markdown fences, retries & safe diagnostics
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_valid_json_parsed_attr_and_markdown_fences() -> None:
+    from app.services.gemini_service import GroundedAnswerPayload
+
+    user_id = uuid4()
+    s1 = _make_source(user_id)
+    c1 = _make_chunk(user_id, s1)
+
+    # 1. Standard JSON text
+    client_ok = MagicMock()
+    client_ok.models.generate_content.return_value = SimpleNamespace(
+        text='{"answer": "Grounded.", "insufficient_context": false, "cited_chunk_indices": [0]}'
+    )
+    svc_ok = GeminiAnswerService(client=client_ok, max_retries=2, retry_base_delay=0.0)
+    res_ok = svc_ok.generate_grounded_answer(question="Q?", chunks=[c1])
+    assert res_ok.answer == "Grounded."
+    assert res_ok.cited_chunk_indices == [0]
+    assert client_ok.models.generate_content.call_count == 1
+
+    # 2. SDK response.parsed GroundedAnswerPayload
+    client_parsed = MagicMock()
+    client_parsed.models.generate_content.return_value = SimpleNamespace(
+        text="",
+        parsed=GroundedAnswerPayload(
+            answer="From parsed.", insufficient_context=False, cited_chunk_indices=[0]
+        ),
+    )
+    svc_parsed = GeminiAnswerService(client=client_parsed, max_retries=1, retry_base_delay=0.0)
+    res_parsed = svc_parsed.generate_grounded_answer(question="Q?", chunks=[c1])
+    assert res_parsed.answer == "From parsed."
+    assert client_parsed.models.generate_content.call_count == 1
+
+    # 3. Markdown ```json ... ``` fenced JSON
+    client_fence = MagicMock()
+    client_fence.models.generate_content.return_value = SimpleNamespace(
+        text='```json\n{"answer": "Fenced.", "insufficient_context": false, "cited_chunk_indices": [0]}\n```'
+    )
+    svc_fence = GeminiAnswerService(client=client_fence, max_retries=1, retry_base_delay=0.0)
+    res_fence = svc_fence.generate_grounded_answer(question="Q?", chunks=[c1])
+    assert res_fence.answer == "Fenced."
+    assert client_fence.models.generate_content.call_count == 1
+
+    # 4. Arbitrary surrounding prose around fenced JSON is still rejected
+    client_prose = MagicMock()
+    client_prose.models.generate_content.return_value = SimpleNamespace(
+        text='Here is your JSON:\n```json\n{"answer": "Nope.", "insufficient_context": false, "cited_chunk_indices": []}\n```'
+    )
+    svc_prose = GeminiAnswerService(client=client_prose, max_retries=1, retry_base_delay=0.0)
+    with pytest.raises(GenerationError, match="malformed"):
+        svc_prose.generate_grounded_answer(question="Q?", chunks=[c1])
+    assert client_prose.models.generate_content.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "bad_response_factory,expected_category,expected_msg",
+    [
+        (
+            lambda: SimpleNamespace(
+                text='{"answer": "Truncated',
+                candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=120,
+                    candidates_token_count=1024,
+                    thoughts_token_count=0,
+                    total_token_count=1144,
+                ),
+            ),
+            "JSONDecodeError",
+            "malformed",
+        ),
+        (
+            lambda: SimpleNamespace(
+                text='{"insufficient_context": false, "cited_chunk_indices": ["bad"]}',
+                candidates=[SimpleNamespace(finish_reason="STOP")],
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=100,
+                    candidates_token_count=20,
+                    thoughts_token_count=None,
+                    total_token_count=120,
+                ),
+            ),
+            "ValidationError",
+            "malformed",
+        ),
+        (
+            lambda: SimpleNamespace(
+                text="   ",
+                candidates=[SimpleNamespace(finish_reason="STOP")],
+                usage_metadata=None,
+            ),
+            "empty_response",
+            "empty response",
+        ),
+    ],
+)
+def test_gemini_malformed_validation_and_empty_responses_retry_and_log_safely(
+    caplog,
+    bad_response_factory,
+    expected_category: str,
+    expected_msg: str,
+) -> None:
+    import logging
+
+    user_id = uuid4()
+    s1 = _make_source(user_id)
+    secret_chunk = "SECRET_CHUNK_BODY_XYZ"
+    secret_question = "SECRET_USER_QUESTION_ABC"
+    c1 = _make_chunk(user_id, s1, content=secret_chunk)
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        bad_response_factory(),
+        bad_response_factory(),
+        bad_response_factory(),
+    ]
+    svc = GeminiAnswerService(client=client, max_retries=2, retry_base_delay=0.0)
+
+    with caplog.at_level(logging.WARNING, logger="app.services.gemini_service"):
+        with pytest.raises(GenerationError, match=expected_msg) as exc_info:
+            svc.generate_grounded_answer(question=secret_question, chunks=[c1])
+
+    assert exc_info.value.status_code == 502
+    assert client.models.generate_content.call_count == 3
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 3
+    assert any(f"category={expected_category}" in w for w in warnings)
+    joined = "\n".join(warnings)
+    assert secret_chunk not in joined
+    assert secret_question not in joined
+    assert "Truncated" not in joined
+
+
+def test_gemini_first_attempt_malformed_second_attempt_valid_succeeds() -> None:
+    user_id = uuid4()
+    s1 = _make_source(user_id)
+    c1 = _make_chunk(user_id, s1)
+
+    client = MagicMock()
+    client.models.generate_content.side_effect = [
+        SimpleNamespace(
+            text='{"answer": "Cut off',
+            candidates=[SimpleNamespace(finish_reason="MAX_TOKENS")],
+            usage_metadata=SimpleNamespace(
+                prompt_token_count=90,
+                candidates_token_count=512,
+                thoughts_token_count=0,
+                total_token_count=602,
+            ),
+        ),
+        SimpleNamespace(
+            text='{"answer": "Recovered answer.", "insufficient_context": false, "cited_chunk_indices": [0]}',
+            candidates=[SimpleNamespace(finish_reason="STOP")],
+        ),
+    ]
+    svc = GeminiAnswerService(client=client, max_retries=2, retry_base_delay=0.0)
+
+    result = svc.generate_grounded_answer(question="Test?", chunks=[c1])
+    assert result.answer == "Recovered answer."
+    assert result.cited_chunk_indices == [0]
+    assert client.models.generate_content.call_count == 2
